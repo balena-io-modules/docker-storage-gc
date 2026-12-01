@@ -1,4 +1,19 @@
 - commits:
+    - subject: Update @types/dockerode to v4 to match docker-progress
+      hash: e47b953c2fe71c42cfeee55e3271c472e014db43
+      body: |
+        docker-progress now depends on `@types/dockerode@^4`, so with `^3` here
+        npm installed both versions and passing our `Docker` instance to
+        `DockerProgress` failed to type check. Using v4 dedupes the types and
+        matches the `dockerode@4` that is actually used at runtime.
+      footer:
+        Change-type: patch
+        change-type: patch
+      author: joshbwlng
+  version: 4.3.12
+  title: ""
+  date: 2026-12-01T13:04:50.934Z
+- commits:
     - subject: Fix mtime stream leaks and restarts
       hash: 7c7a307d9c5ae0d38361c464cd9c825bdf77d523
       body: |
