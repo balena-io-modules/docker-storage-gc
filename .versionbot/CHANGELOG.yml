@@ -1,4 +1,45 @@
 - commits:
+    - subject: Add `numberImagesRemoved` metric and deprecate `numberImagesToRemove`
+      hash: 6b692d7afb9d39ff42f0b65bf643baa1f18db2bd
+      body: >
+        - Add the `numberImagesRemoved` metric, emitted at the end of a run with
+          the number of images that the run removed. Images that something else
+          deleted while the run tried to remove them count as removed. Failed
+          removals do not count
+        - Deprecate `numberImagesToRemove`. It reports the number of images that
+          a run plans to remove, but the plan assumes that every removal succeeds
+          and does not show what the run removed
+      footer:
+        Change-type: minor
+        change-type: minor
+      author: joshbwlng
+    - subject: Stop GC removing far more than requested when images share layers
+      hash: 69642c7214a577b4cf3974c9ea5407a7cb99f0b4
+      body: |
+        - GC credited each image `Size - SharedSize` from a single listing taken
+          before removing anything. A layer shared only by images that GC goes
+          on to remove was credited to none of them, and parents, whose layers
+          are all shared with their children, were credited nothing even after
+          their children were removed. Remove images one at a time instead, and
+          list images again before crediting an image with shared layers, or
+          before giving up, if anything was removed since the last listing
+        - Only credit an image once it is gone, so that a failed removal doesn't
+          end GC early. Images that something else deleted while the run tried
+          to remove them count as gone
+        - Only remove images from the first listing, so that images created by
+          a concurrent build during a run are never removed, and don't retry a
+          failed removal
+        - `numberImagesToRemove` still reports the number of images that a run
+          plans to remove, before it removes any, but the plan assumes that
+          every removal succeeds and does not show what the run removed
+      footer:
+        Change-type: patch
+        change-type: patch
+      author: joshbwlng
+  version: 4.4.0
+  title: ""
+  date: 2026-12-02T08:40:50.332Z
+- commits:
     - subject: Update @types/dockerode to v4 to match docker-progress
       hash: e47b953c2fe71c42cfeee55e3271c472e014db43
       body: |
