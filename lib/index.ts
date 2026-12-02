@@ -17,8 +17,14 @@ export interface Events {
 	 * The number of images that a GC run plans to remove, emitted after the run
 	 * first lists images and before it removes any. The plan assumes that every
 	 * removal succeeds and frees the unique size of the image in that listing
+	 * @deprecated Use `numberImagesRemoved`, which reports the images that a run removed
 	 */
 	numberImagesToRemove(n: number): void;
+	/**
+	 * The number of images that a GC run removed, emitted at the end of the run.
+	 * Includes images that something else deleted while the run tried to remove them
+	 */
+	numberImagesRemoved(n: number): void;
 	/** The duration of a GC run in milliseconds, emitted whether or not it succeeded */
 	gcRunTime(duration: number): void;
 	/** Emitted for every image reference that is successfully removed */
@@ -371,12 +377,15 @@ export default class DockerGC {
 
 		// Images whose removal was attempted, so that a failed removal is not retried
 		const attempted = new Set<string>();
+		let listed = false;
+		let numberRemoved = 0;
 
 		try {
 			let tree: RemovableImageNode = await dockerImageTree(
 				this.docker,
 				this.currentMtimes,
 			);
+			listed = true;
 			emitNumberImagesToRemove(tree, reclaimSpace, this.metrics);
 			// Only the images of the first listing may be removed by this run
 			const eligible = getImageIds(tree);
@@ -429,6 +438,7 @@ export default class DockerGC {
 					// Only credit images that are gone, so that failed removals,
 					// eg of an image that still has children, don't stop GC early
 					credited += candidate.uniqueSize;
+					numberRemoved++;
 					candidate.removed = true;
 					const { parent } = candidate;
 					if (
@@ -444,6 +454,9 @@ export default class DockerGC {
 				}
 			}
 		} finally {
+			if (listed) {
+				this.metrics.emit('numberImagesRemoved', numberRemoved);
+			}
 			recordGcRunTime(startTime, this.metrics);
 		}
 		if (err != null) {

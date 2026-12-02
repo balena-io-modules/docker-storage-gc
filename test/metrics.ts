@@ -42,6 +42,35 @@ describe('metrics', function () {
 		expect(gc.metrics.listenerCount('imageRemoved')).to.equal(1);
 	});
 
+	it('should record the number of images removed', async function () {
+		const gc = new DockerGC();
+		Object.assign(gc, {
+			docker: {
+				listImages: () =>
+					Promise.resolve(['a', 'b', 'c'].map((id) => makeImage(id, ''))),
+				listContainers: () => Promise.resolve([]),
+				getImage: (ref: string) => ({
+					remove: () =>
+						ref === 'b'
+							? Promise.reject(
+									Object.assign(new Error('conflict'), { statusCode: 409 }),
+								)
+							: Promise.resolve([{ Deleted: ref }]),
+				}),
+			} as unknown as Docker,
+			currentMtimes: new Map([
+				['a', 0],
+				['b', 1],
+				['c', 2],
+			]),
+		});
+		const numberRemoved: number[] = [];
+		gc.metrics.on('numberImagesRemoved', (n) => numberRemoved.push(n));
+		// `b` has dependent children, so it is attempted but not removed
+		await gc.garbageCollect(Infinity);
+		expect(numberRemoved).to.deep.equal([2]);
+	});
+
 	it('should record the number of images to remove before removing any', async function () {
 		const events: string[] = [];
 		const gc = new DockerGC();
