@@ -13,8 +13,18 @@ import type { Transform } from 'node:stream';
 export type RemovalType = 'tag' | 'digest' | 'id';
 
 export interface Events {
-	/** The number of images selected for removal by a GC run */
+	/**
+	 * The number of images that a GC run plans to remove, emitted after the run
+	 * first lists images and before it removes any. The plan assumes that every
+	 * removal succeeds and frees the unique size of the image in that listing
+	 * @deprecated Use `numberImagesRemoved`, which reports the images that a run removed
+	 */
 	numberImagesToRemove(n: number): void;
+	/**
+	 * The number of images that a GC run removed, emitted at the end of the run.
+	 * Includes images that something else deleted while the run tried to remove them
+	 */
+	numberImagesRemoved(n: number): void;
 	/** The duration of a GC run in milliseconds, emitted whether or not it succeeded */
 	gcRunTime(duration: number): void;
 	/** Emitted for every image reference that is successfully removed */
@@ -58,6 +68,18 @@ const getUnusedTreeLeafs = function (
 	return result;
 };
 
+/** The ids of every image in the tree, excluding the root */
+const getImageIds = function (
+	tree: ImageNode,
+	result = new Set<string>(),
+): Set<string> {
+	for (const child of Object.values(tree.children)) {
+		result.add(child.id);
+		getImageIds(child, result);
+	}
+	return result;
+};
+
 const sortBy = <T extends object>(key: keyof T): ((a: T, b: T) => number) => {
 	return (a, b) => (a[key] > b[key] ? 1 : b[key] > a[key] ? -1 : 0);
 };
@@ -67,56 +89,71 @@ const mtimeSort = sortBy('mtime');
 // almost nothing because all their layers are shared with other images.
 const uniqueSizeSort = sortBy('uniqueSize');
 
+const sortCandidates = (candidates: RemovableImageNode[]) => {
+	candidates.sort((a, b) => {
+		// mtime desc, unique-size asc — pop() removes from the end, so
+		// oldest+largest-unique gets evicted first.
+		return -mtimeSort(a, b) || uniqueSizeSort(a, b);
+	});
+};
+
 /**
- * This will mutate the passed in tree, marking the images to be removed as removed.
- * Do not re-use the tree for multiple calls to this function as it will cause issues.
+ * The images that can be removed next, ordered so that the next one to
+ * remove is last. Images that were already attempted are left out, so a
+ * failed removal is not retried and keeps blocking its parent. Only images in
+ * `eligible` are included, so that images created during a run, eg by a
+ * concurrent build, are never removed by that run
  */
-const getImagesToRemove = function (
+const getCandidates = function (
+	tree: RemovableImageNode,
+	attempted: Set<string>,
+	eligible: Set<string>,
+): RemovableImageNode[] {
+	const candidates = getUnusedTreeLeafs(tree).filter(
+		// Never remove the tree root
+		(node) => node !== tree && eligible.has(node.id) && !attempted.has(node.id),
+	);
+	sortCandidates(candidates);
+	return candidates;
+};
+
+/**
+ * Emits `numberImagesToRemove`, the number of images that a GC run plans to
+ * remove. The plan removes the oldest, largest leafs of the first listing until
+ * their unique sizes add up to `reclaimSpace`, and assumes that every removal
+ * succeeds. This does not mutate the tree
+ */
+const emitNumberImagesToRemove = function (
 	tree: RemovableImageNode,
 	reclaimSpace: number,
 	metrics: Metrics,
-): RemovableImageNode[] {
-	// Removes the oldest, largest leafs first.
-	// This should avoid trying to remove images with children.
-	const result = [];
+): void {
+	const result = new Set<RemovableImageNode>();
 	let size = 0;
 	const leafs = getUnusedTreeLeafs(tree);
-	const resort = () => {
-		leafs.sort((a, b) => {
-			// mtime desc, unique-size asc — pop() removes from the end, so
-			// oldest+largest-unique gets evicted first.
-			return -mtimeSort(a, b) || uniqueSizeSort(a, b);
-		});
-	};
-	resort();
+	sortCandidates(leafs);
 	while (size < reclaimSpace) {
-		if (leafs.length === 0) {
+		const leaf = leafs.pop();
+		if (leaf == null) {
 			break;
 		}
-		const leaf = leafs.pop()!;
-		leaf.removed = true;
 		if (leaf !== tree) {
-			// don't remove the tree root
-			result.push(leaf);
-			// Credit only the layers unique to this image. The engine reports
-			// `size` as the sum of every layer in the image's chain, including
-			// layers shared with other images on disk. Summing raw `size`
-			// across removals over-counts shared layers and makes GC think it
-			// reclaimed far more than it did. `size - sharedSize` is a
-			// conservative floor on the actual reclaim; if cascading removals
-			// also drop the last reference to a shared layer, the extra
-			// reclaim is accounted for when that image is popped in turn.
+			// don't count the tree root
+			result.add(leaf);
 			size += leaf.uniqueSize;
-			if (leaf.parent != null && isCandidateForRemoval(leaf.parent)) {
+			const { parent } = leaf;
+			if (
+				parent != null &&
+				!parent.isUsedByAContainer &&
+				Object.values(parent.children).every((n) => result.has(n))
+			) {
 				// If the parent is now a candidate for deletion then add to the potential leafs and resort them
-				leafs.push(leaf.parent);
-				resort();
+				leafs.push(parent);
+				sortCandidates(leafs);
 			}
 		}
 	}
-
-	metrics.emit('numberImagesToRemove', result.length);
-	return result;
+	metrics.emit('numberImagesToRemove', result.size);
 };
 
 /**
@@ -280,7 +317,8 @@ export default class DockerGC {
 		}
 	}
 
-	private async removeImage(image: RemovableImageNode): Promise<void> {
+	/** Resolves with whether the image is gone, whether or not this call deleted it */
+	private async removeImage(image: RemovableImageNode): Promise<boolean> {
 		// Removing the last tag of a repository also removes the digests of that
 		// repository, but references from any other repository (eg the same image
 		// pulled by digest from another repo) keep the image alive, so we keep
@@ -307,6 +345,10 @@ export default class DockerGC {
 					console.log(
 						`[GC ${this.host}]: Image already removed: ${reference} (id: ${image.id})`,
 					);
+					if (removalType === 'id') {
+						// Something else, eg a build's own cleanup, already deleted the image
+						return true;
+					}
 					continue;
 				}
 				if (e.statusCode === 409) {
@@ -319,9 +361,10 @@ export default class DockerGC {
 			}
 			this.metrics.emit('imageRemoved', removalType);
 			if (response.some(({ Deleted }) => Deleted === image.id)) {
-				return;
+				return true;
 			}
 		}
+		return false;
 	}
 
 	public async garbageCollect(
@@ -332,15 +375,58 @@ export default class DockerGC {
 		const startTime = process.hrtime();
 		this.metrics.emit('spaceReclaimed', reclaimSpace);
 
+		// Images whose removal was attempted, so that a failed removal is not retried
+		const attempted = new Set<string>();
+		let listed = false;
+		let numberRemoved = 0;
+
 		try {
-			const tree = await dockerImageTree(this.docker, this.currentMtimes);
-			const images = getImagesToRemove(tree, reclaimSpace, this.metrics);
-			for (const image of images) {
+			let tree: RemovableImageNode = await dockerImageTree(
+				this.docker,
+				this.currentMtimes,
+			);
+			listed = true;
+			emitNumberImagesToRemove(tree, reclaimSpace, this.metrics);
+			// Only the images of the first listing may be removed by this run
+			const eligible = getImageIds(tree);
+			let candidates = getCandidates(tree, attempted, eligible);
+
+			// Removes the oldest, largest leafs first.
+			// This should avoid trying to remove images with children.
+			let credited = 0;
+			// Whether removals were attempted since the last listing to flag that
+			// sizes and candidates may be out of date. A failed removal counts too,
+			// as it may have removed some references of the image before it failed
+			let listingIsStale = false;
+			while (credited < reclaimSpace) {
+				const candidate = candidates.at(-1);
+				// Credit only the layers unique to this image. The engine reports
+				// `size` as the sum of every layer in the image's chain, and
+				// `sharedSize` as the part of it that other images also use. The
+				// removals since the listing may have left layers that were shared
+				// only with the removed images unique to this one, so list again to
+				// credit what removing this image frees now. Without this, layers
+				// shared only among removed images would never be credited.
+				// Also list again before giving up, as a parent only becomes a
+				// candidate here when its children were deleted by this run
+				if ((candidate == null || candidate.sharedSize > 0) && listingIsStale) {
+					tree = await dockerImageTree(this.docker, this.currentMtimes);
+					candidates = getCandidates(tree, attempted, eligible);
+					listingIsStale = false;
+					continue;
+				}
+				if (candidate == null) {
+					break;
+				}
+				candidates.pop();
+				attempted.add(candidate.id);
+				listingIsStale = true;
+				let deleted = false;
 				try {
-					await this.removeImage(image);
+					deleted = await this.removeImage(candidate);
 				} catch (e: any) {
 					this.metrics.emit('imageRemovalError', e.statusCode);
-					console.log(`[GC ${this.host}]: Failed to remove image: `, image);
+					console.log(`[GC ${this.host}]: Failed to remove image: `, candidate);
 					console.log(e);
 					if (attemptAll) {
 						err ??= e;
@@ -348,8 +434,29 @@ export default class DockerGC {
 						throw e;
 					}
 				}
+				if (deleted) {
+					// Only credit images that are gone, so that failed removals,
+					// eg of an image that still has children, don't stop GC early
+					credited += candidate.uniqueSize;
+					numberRemoved++;
+					candidate.removed = true;
+					const { parent } = candidate;
+					if (
+						parent != null &&
+						parent !== tree &&
+						!attempted.has(parent.id) &&
+						isCandidateForRemoval(parent)
+					) {
+						// If the parent is now a candidate for deletion then add to the potential leafs and resort them
+						candidates.push(parent);
+						sortCandidates(candidates);
+					}
+				}
 			}
 		} finally {
+			if (listed) {
+				this.metrics.emit('numberImagesRemoved', numberRemoved);
+			}
 			recordGcRunTime(startTime, this.metrics);
 		}
 		if (err != null) {
