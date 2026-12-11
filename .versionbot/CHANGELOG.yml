@@ -1,4 +1,16 @@
 - commits:
+    - subject: Update dependency dockerode to v5
+      hash: 9dea68f591b019da3fa24f7b2736ade051c78582
+      body: |
+        Update dockerode from 4.0.12 to 5.0.1
+      footer:
+        Change-type: patch
+        change-type: patch
+      author: balena-renovate[bot]
+  version: 4.4.1
+  title: ""
+  date: 2026-12-11T22:13:10.376Z
+- commits:
     - subject: Add `numberImagesRemoved` metric and deprecate `numberImagesToRemove`
       hash: 6b692d7afb9d39ff42f0b65bf643baa1f18db2bd
       body: >
