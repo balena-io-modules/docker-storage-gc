@@ -1,4 +1,16 @@
 - commits:
+    - subject: Update Node.js to 5628fc5
+      hash: 14f5a56e4bd7529857743f4237d3ee62d1a7b612
+      body: |
+        Update node
+      footer:
+        Change-type: patch
+        change-type: patch
+      author: balena-renovate[bot]
+  version: 4.4.3
+  title: ""
+  date: 2026-12-12T00:01:14.018Z
+- commits:
     - subject: Update docker Docker tag to v28
       hash: b6cb1e18aa502fd3cd910d56331ab25456f2b471
       body: |
