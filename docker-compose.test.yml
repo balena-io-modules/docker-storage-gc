@@ -12,7 +12,7 @@ services:
         condition: service_healthy
 
   docker:
-    image: docker:28.5.2-dind@sha256:2a232a42256f70d78e3cc5d2b5d6b3276710a0de0596c145f627ecfae90282ac
+    image: docker:29.10.2-dind@sha256:ea4198646b458d9ba65d6d44df09d10552b16f0daf72d19444efbaa0f1c5728e
     environment:
       - DOCKER_TLS_CERTDIR=
     tmpfs:
