@@ -23,7 +23,7 @@
   "dependencies": {
     "@types/dockerode": "^4.0.2",
     "@types/JSONStream": "npm:@types/jsonstream@^0.8.33",
-    "@types/node": "^16.18.126",
+    "@types/node": "^26.0.0",
     "docker-progress": "^5.3.1",
     "dockerode": "^5.0.0",
     "eventemitter3": "^5.0.1",
