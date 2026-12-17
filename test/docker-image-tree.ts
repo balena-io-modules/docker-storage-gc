@@ -6,7 +6,7 @@ import tk from 'timekeeper';
 import { Stream } from 'node:stream';
 import type { LayerMtimes } from '../build/docker-event-stream';
 import { parseEventStream } from '../build/docker-event-stream';
-import { createTree } from '../build/docker-image-tree';
+import { createTree, dockerImageTree } from '../build/docker-image-tree';
 import { createMockDocker, makeContainer, makeImage } from './lib/common';
 
 const FROZEN_DATE = Date.UTC(2016, 0, 1);
@@ -382,6 +382,87 @@ describe('createTree', function () {
 
 			const node = tree.children['sha256:img1'];
 			expect(node.uniqueSize).to.equal(0);
+		});
+	});
+
+	describe('dockerImageTree', function () {
+		const engineError = (statusCode: number | undefined, message: string) =>
+			Object.assign(new Error(message), { statusCode });
+
+		it('should fall back to listing without shared sizes when the engine fails to compute them', async function () {
+			const calls: any[] = [];
+			const fakeDocker = {
+				listImages: (opts: any) => {
+					calls.push(opts);
+					if (opts['shared-size']) {
+						return Promise.reject(
+							engineError(
+								500,
+								'(HTTP code 500) server error - layer sha256:abc was not found (corruption?)',
+							),
+						);
+					}
+					return Promise.resolve([
+						makeImage('sha256:img1', '', {
+							tags: ['app:latest'],
+							size: 500000,
+							sharedSize: -1,
+						}),
+					]);
+				},
+				listContainers: () => Promise.resolve([]),
+			} as unknown as Docker;
+
+			const tree = await dockerImageTree(fakeDocker, new Map());
+
+			expect(calls).to.deep.equal([
+				{ all: true, 'shared-size': true },
+				{ all: true },
+			]);
+			const node = tree.children['sha256:img1'];
+			expect(node.sharedSize).to.equal(0);
+			expect(node.uniqueSize).to.equal(500000);
+		});
+
+		it('should not fall back when the request did not reach the engine', async function () {
+			let calls = 0;
+			const fakeDocker = {
+				listImages: () => {
+					calls++;
+					return Promise.reject(engineError(undefined, 'connect ECONNREFUSED'));
+				},
+				listContainers: () => Promise.resolve([]),
+			} as unknown as Docker;
+
+			let error: Error | undefined;
+			try {
+				await dockerImageTree(fakeDocker, new Map());
+			} catch (e: any) {
+				error = e;
+			}
+			expect(error).to.have.property('message', 'connect ECONNREFUSED');
+			expect(calls).to.equal(1);
+		});
+
+		it('should throw the error of the fallback listing if it fails too', async function () {
+			const fakeDocker = {
+				listImages: (opts: any) =>
+					Promise.reject(
+						engineError(
+							500,
+							opts['shared-size'] ? 'shared-size failed' : 'plain failed',
+						),
+					),
+				listContainers: () => Promise.resolve([]),
+			} as unknown as Docker;
+
+			let error: Error | undefined;
+			try {
+				await dockerImageTree(fakeDocker, new Map());
+			} catch (e: any) {
+				error = e;
+			}
+			expect(error).to.have.property('message', 'plain failed');
 		});
 	});
 

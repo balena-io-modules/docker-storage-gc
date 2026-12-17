@@ -116,20 +116,47 @@ export const createTree = function (
 	return tree[root];
 };
 
+/**
+ * List images with `SharedSize` populated, so we can subtract it from Size when
+ * computing reclaimable space. Otherwise each shared layer counts once per
+ * image that references it, inflating reclaim estimates 10-20x on builders.
+ *
+ * The engine fails the whole `shared-size` request if any image references a
+ * layer missing from its layer store, eg `layer sha256:... was not found
+ * (corruption?)`. A plain listing skips such images, so we fall back to it:
+ * one corrupt image must not block GC of all others. Without shared sizes each
+ * image counts at full size, as on engines without `shared-size`, so a run may
+ * stop before it reclaims the requested space.
+ */
+const listImagesWithSharedSize = async function (
+	docker: Docker,
+): Promise<Docker.ImageInfo[]> {
+	try {
+		return await docker.listImages({
+			all: true,
+			// @ts-expect-error `shared-size` works but isn't in dockerode's typings yet
+			'shared-size': true,
+		} satisfies Docker.ListImagesOptions as Docker.ListImagesOptions);
+	} catch (e: any) {
+		// Only fall back on errors from the engine itself, a request that failed
+		// to reach it would fail again
+		if (e?.statusCode == null) {
+			throw e;
+		}
+		console.warn(
+			'Failed to list images with shared sizes, listing without them:',
+			e.message ?? e,
+		);
+		return await docker.listImages({ all: true });
+	}
+};
+
 export async function dockerImageTree(
 	docker: Docker,
 	layerMtimes: LayerMtimes,
 ) {
 	const [images, containers] = await Promise.all([
-		// `shared-size` asks the engine to populate ImageInfo.SharedSize so we
-		// can subtract it from Size when computing reclaimable space. Without
-		// this, every shared layer is counted once per image that references
-		// it, inflating reclaim estimates by 10-20x on builder workers.
-		docker.listImages({
-			all: true,
-			// @ts-expect-error `shared-size` works but isn't in dockerode's typings yet
-			'shared-size': true,
-		} satisfies Docker.ListImagesOptions as Docker.ListImagesOptions),
+		listImagesWithSharedSize(docker),
 		docker.listContainers({ all: true }),
 	]);
 	return createTree(images, containers, layerMtimes);
